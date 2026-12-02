@@ -108,6 +108,21 @@ dialog header button { background: transparent; color: #fff; border: 2px solid #
   .nav { flex-direction: row; flex-wrap: wrap; }
   .metrics, .charts, .modal-body, .do-list li { grid-template-columns: 1fr; }
 }
+.fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin: 12px 0; }
+.fleet-card { text-align: left; background: #fff; border: 2px solid #dce3ee; padding: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-height: 110px; }
+.fleet-card.on { border-color: #1f3864; }
+.record-date { display: flex; flex-direction: column; gap: 6px; min-width: 148px; }
+.record-date input { width: 100%; }
+article.card { overflow-x: auto; }
+.print-only { display: none; }
+body[data-print="sheet"] .print-sheet,
+body[data-print="daily"] .print-daily,
+body[data-print="blades"] .print-blades { display: block; }
+body[data-print] .screen-table,
+body[data-print] .sidebar,
+body[data-print] .top,
+body[data-print] .no-print { display: none !important; }
+
 @media print {
   .sidebar, .top-actions, .no-print, .toast, dialog, .reminder { display: none !important; }
   .app { display: block; height: auto; }

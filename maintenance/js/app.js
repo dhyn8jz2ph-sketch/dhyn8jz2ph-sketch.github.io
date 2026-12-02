@@ -1,6 +1,9 @@
 import * as db from "./db.js";
 import { applyExcel, backupFile, downloadCsv, downloadExcel, downloadJson, readBackup, readExcelFile } from "./io.js";
 import {
+  BLADE_CHANGE_STEPS, DEFAULT_FLEET, FORKLIFT_DAILY_CHECKS, GRANULATOR_DAILY_CHECKS, LEGAL_NOTES, fleetViews, statusLabel,
+} from "./compliance.js";
+import {
   CATEGORIES, filterJobs, formatMoney, formatUk, groupTasks, jobsPerYear, londonToday, nextRef, parseUkDate,
   planRows, statusCounts, statusPhrase, suggestTaskId, topEquipment,
 } from "./logic.js";
@@ -8,8 +11,10 @@ import {
 const BACKUP_KEY = "cp-last-backup";
 const SNOOZE_KEY = "cp-backup-snooze";
 
-let data = { assets: [], jobs: [], tasks: [] };
+let data = { assets: [], jobs: [], tasks: [], machines: [], checks: [] };
 let screen = "home";
+let complianceKind = "forklift";
+let selectedMachine = "";
 let planMode = "attention";
 let filters = { search: "", equipment: "All", category: "All", year: "All", onlyCheck: false };
 let equipSearch = "";
@@ -48,9 +53,15 @@ async function refresh() {
     if (!response.ok) throw new Error("The starting records could not be loaded.");
     const seed = await response.json();
     await db.replaceAll(seed);
-    data = { assets: seed.assets, jobs: seed.jobs, tasks: seed.tasks };
+    data = { assets: seed.assets, jobs: seed.jobs, tasks: seed.tasks, machines: [], checks: [] };
   } else {
     data = loaded;
+  }
+  if (!data.machines) data.machines = [];
+  if (!data.checks) data.checks = [];
+  if (data.machines.length === 0) {
+    await db.replaceMachines(DEFAULT_FLEET);
+    data.machines = DEFAULT_FLEET.map((machine) => ({ ...machine }));
   }
   render();
 }
@@ -349,18 +360,106 @@ function assetDialog() {
   </dialog>`;
 }
 
-const TITLES = { home: "What needs doing", records: "Records", planner: "Planner", equipment: "Equipment", backup: "Backup and export" };
+const TITLES = { home: "What needs doing", records: "Records", planner: "Planner", compliance: "Compliance", equipment: "Equipment", backup: "Backup and export" };
+
+function pillClass(status) {
+  if (status === "OVERDUE") return "pill overdue";
+  if (status === "DUE SOON") return "pill soon";
+  if (status === "NO RECORD" || status === "OUT OF SERVICE") return "pill none";
+  return "pill ok";
+}
+
+function compliance() {
+  const views = fleetViews(data.machines || [], data.checks || [], data.jobs, today()).filter((view) => view.machine.kind === complianceKind);
+  const overdue = views.filter((view) => view.countsAsOverdue).length;
+  const current = views.find((view) => view.machine.id === selectedMachine) || null;
+  const notes = LEGAL_NOTES[complianceKind];
+  return `<div data-screen="compliance">
+    <div class="section-head"><h2>Legal compliance</h2>
+      <p>One card per forklift and granulator. ${overdue} in-service ${complianceKind === "forklift" ? "truck" : "machine"}${overdue === 1 ? "" : "s"} with an overdue legal item. Out of service is shown as ⛔ OUT OF SERVICE and is not counted as overdue.</p>
+    </div>
+    <div class="segmented no-print" role="group" aria-label="Which machines">
+      <button type="button" data-kind="forklift" aria-pressed="${complianceKind === "forklift"}">Forklifts</button>
+      <button type="button" data-kind="granulator" aria-pressed="${complianceKind === "granulator"}">Granulators</button>
+    </div>
+    <div class="fleet no-print">
+      ${views.map((view) => `<button type="button" class="fleet-card${selectedMachine === view.machine.id ? " on" : ""}" data-machine="${esc(view.machine.id)}"><strong>${esc(view.machine.name)}</strong><span class="${pillClass(view.headline)}">${esc(statusLabel(view.headline))}</span><span class="detail">${view.nextItem ? `Next: ${esc(view.nextItem.title)}` : "No open legal item"}</span></button>`).join("")}
+    </div>
+    ${current ? machineDetail(current) : `<p class="empty">Choose a machine to see its legal schedule, history and printable sheet.</p>`}
+    <details class="card no-print" style="margin-top:16px"><summary>Legal sources</summary>${notes.map((line) => `<p class="detail">${esc(line)}</p>`).join("")}</details>
+  </div>`;
+}
+
+function machineDetail(view) {
+  const machine = view.machine;
+  const lines = machine.kind === "forklift" ? FORKLIFT_DAILY_CHECKS : GRANULATOR_DAILY_CHECKS;
+  const fuel = machine.kind === "forklift" ? `<label class="field">Fuel<select data-field="fuel">
+    ${["unknown", "diesel", "lpg", "electric"].map((value) => `<option value="${value}" ${machine.fuel === value ? "selected" : ""}>${value === "unknown" ? "Unknown" : value[0].toUpperCase() + value.slice(1)}</option>`).join("")}
+  </select></label>` : "";
+  const people = machine.kind === "forklift" ? `<label class="checkline"><input data-field="liftsPeople" type="checkbox" ${machine.liftsPeople ? "checked" : ""}> Lifts people (LOLER every 6 months)</label>` : "";
+  return `<article class="card" data-truck="${esc(machine.id)}">
+    <header style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><h3 style="margin:0">${esc(machine.name)}</h3><span class="${pillClass(view.headline)}">${esc(statusLabel(view.headline))}</span></header>
+    ${machine.historyUncertain ? `<p class="form-error">⚠ Check: the old Heli records cannot be told apart, so they are filed on this truck until you say otherwise.</p>` : ""}
+    ${!machine.inService ? `<p><strong>Before return to use</strong></p><ul>${view.beforeReturn.map((item) => `<li>${esc(item.title)}: ${esc(statusLabel(item.status))}${item.nextDue ? ` due ${esc(formatUk(item.nextDue))}` : ""}</li>`).join("")}</ul>` : ""}
+    <div class="filters no-print">
+      <label class="checkline"><input data-field="inService" type="checkbox" ${machine.inService ? "checked" : ""}> In service</label>
+      ${fuel}
+      <label class="field">Serial<input data-field="serialNumber" value="${esc(machine.serialNumber)}" placeholder="Not filled in"></label>
+      <label class="field">Year<input data-field="yearMade" value="${esc(machine.yearMade)}" placeholder="Not filled in"></label>
+      <label class="field">Attachments<input data-field="attachments" value="${esc(machine.attachments)}" placeholder="None recorded"></label>
+      ${people}
+      <label class="field">Hour meter<input data-field="hourMeter" value="${machine.hourMeter ?? ""}"></label>
+      <label class="field">Service months<input data-field="serviceEveryMonths" value="${esc(machine.serviceEveryMonths)}"></label>
+      <label class="field">Service hours<input data-field="serviceEveryHours" value="${esc(machine.serviceEveryHours)}"></label>
+      <button type="button" class="btn" data-save-machine="${esc(machine.id)}">Save machine details</button>
+    </div>
+    <p class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn-secondary" data-print-mode="sheet">Print compliance sheet</button>
+      <button type="button" class="btn-secondary" data-print-mode="daily">Print daily checklist</button>
+      ${machine.kind === "granulator" ? `<button type="button" class="btn-secondary" data-print-mode="blades">Print blade-change lockout</button>` : ""}
+    </p>
+    <table class="screen-table">
+      <thead><tr><th>Legal item</th><th>Interval</th><th>Last</th><th>Next</th><th>Status</th><th class="no-print"></th></tr></thead>
+      <tbody>${view.items.map((item) => `<tr>
+        <td><strong>${esc(item.title)}</strong><div class="detail">${esc(item.rule)} ${esc(item.detail)}</div></td>
+        <td>${esc(item.intervalLabel)}</td>
+        <td>${item.lastDate ? esc(formatUk(item.lastDate)) : "No date yet"}</td>
+        <td>${item.nextDue ? esc(formatUk(item.nextDue)) : ""}</td>
+        <td>${esc(statusLabel(item.status))}</td>
+        <td class="no-print"><div class="record-date"><input type="date" data-date="${esc(item.key)}" value="${esc(today())}" aria-label="Date for ${esc(item.title)}"><button type="button" class="btn" data-record="${esc(machine.id)}:${esc(item.key)}">Record date</button></div></td>
+      </tr>`).join("")}</tbody>
+    </table>
+    <h3 class="screen-table">Defects and repairs already in the book</h3>
+    <div class="screen-table">${view.history.length === 0 ? `<p class="empty">No jobs are linked to this machine yet.</p>` : `<ul>${view.history.slice(0, 12).map((job) => `<li>${esc(formatUk(job.date, job.precision))} ${esc(job.ref)}: ${esc(job.workDone)}</li>`).join("")}</ul>`}</div>
+    <section class="print-only print-sheet">
+      <h2>County Plastics Limited</h2>
+      <p>Barnfield Mill, Union Street, Tyldesley, Manchester, M29 8AR</p>
+      <h3>${esc(machine.name)} — compliance sheet</h3>
+      <p>${esc(statusLabel(view.headline))}. Fuel: ${esc(machine.fuel)}. Serial: ${esc(machine.serialNumber || "not filled in")}. Year: ${esc(machine.yearMade || "not filled in")}. Attachments: ${esc(machine.attachments || "none recorded")}.</p>
+      ${machine.kind === "forklift" ? `<p>LOLER interval: ${machine.liftsPeople ? "6 months because it lifts people" : "12 months"}.</p>` : `<p>PUWER inspection interval: every ${esc(machine.serviceEveryMonths)} months, unless you set a different one.</p>`}
+      <table><thead><tr><th>Item</th><th>Last</th><th>Next</th><th>Status</th><th>Source</th></tr></thead>
+      <tbody>${view.items.map((item) => `<tr><td>${esc(item.title)}</td><td>${item.lastDate ? esc(formatUk(item.lastDate)) : "No date yet"}</td><td>${item.nextDue ? esc(formatUk(item.nextDue)) : ""}</td><td>${esc(statusLabel(item.status))}</td><td>${esc(item.source)}</td></tr>`).join("")}</tbody></table>
+      <p>This sheet is a planner. The competent person’s report of thorough examination is the LOLER record for a forklift. For a granulator, the PUWER inspection record and the LEV test report are the legal records.</p>
+    </section>
+    <section class="print-only print-daily"><h2>Daily pre-use check — ${esc(machine.name)}</h2>
+      <p>Date ________ Operator ________ Pass or fail each line. Do not use the machine if a safety item fails.</p>
+      <ul>${lines.map((line) => `<li>${esc(line)} — pass / fail</li>`).join("")}</ul>
+      <p>Defect reported to ________ Repaired by ________</p>
+    </section>
+    ${machine.kind === "granulator" ? `<section class="print-only print-blades"><h2>Blade-change lockout — ${esc(machine.name)}</h2><ol>${BLADE_CHANGE_STEPS.map((step) => `<li>${esc(step)}</li>`).join("")}</ol></section>` : ""}
+  </article>`;
+}
 
 function render() {
   const count = counts();
   const attention = count.OVERDUE + count["DUE SOON"] + count["NO RECORD"];
   const checks = data.jobs.filter((job) => job.needsCheck).length;
-  const body = { home: home, records, planner, equipment, backup }[screen]();
+  const body = { home: home, records, planner, compliance, equipment, backup }[screen]();
   app.innerHTML = `<div class="app">
     <aside class="sidebar">
       <div class="brand"><img src="icons/logo.png" alt=""><div><strong>COUNTY PLASTICS LIMITED</strong><span>Barnfield Mill, Union Street, Tyldesley, Manchester, M29 8AR</span></div></div>
       <nav class="nav" aria-label="Sections">
-        ${["home", "records", "planner", "equipment", "backup"].map((item) => `<button type="button" data-nav="${item}" aria-current="${screen === item ? "page" : "false"}"><span>${TITLES[item]}</span>${item === "home" && attention ? `<span class="badge">${attention}</span>` : ""}${item === "records" && checks ? `<span class="badge">${checks}</span>` : ""}</button>`).join("")}
+        ${["home", "records", "planner", "compliance", "equipment", "backup"].map((item) => `<button type="button" data-nav="${item}" aria-current="${screen === item ? "page" : "false"}"><span>${TITLES[item]}</span>${item === "home" && attention ? `<span class="badge">${attention}</span>` : ""}${item === "records" && checks ? `<span class="badge">${checks}</span>` : ""}</button>`).join("")}
       </nav>
       <div class="side-foot"><strong>ON THIS PC</strong>Records stay in this browser.<div style="margin-top:8px">${esc(formatUk(today()))} · Europe/London</div></div>
     </aside>
@@ -380,6 +479,16 @@ app.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target) return;
   if (target.dataset.nav) { screen = target.dataset.nav; render(); return; }
+  if (target.dataset.kind) { complianceKind = target.dataset.kind; selectedMachine = ""; render(); return; }
+  if (target.dataset.machine) { selectedMachine = target.dataset.machine; render(); return; }
+  if (target.dataset.saveMachine) { await saveMachine(target.dataset.saveMachine); return; }
+  if (target.dataset.record) { await recordCheck(target.dataset.record); return; }
+  if (target.dataset.printMode) {
+    document.body.dataset.print = target.dataset.printMode;
+    window.print();
+    document.body.dataset.print = "";
+    return;
+  }
   if (target.dataset.screenJump) { screen = target.dataset.screenJump; render(); return; }
   if (target.dataset.snooze) { localStorage.setItem(SNOOZE_KEY, String(Date.now() + 7 * 86400000)); render(); return; }
   if (target.dataset.log) { logTask(target.dataset.log); return; }
@@ -485,6 +594,38 @@ async function saveAsset() {
   dialog = null; flash("Asset saved.");
 }
 
+async function saveMachine(id) {
+  const machine = (data.machines || []).find((item) => item.id === id);
+  const root = document.querySelector(`[data-truck="${id}"]`);
+  if (!machine || !root) return;
+  const value = (name) => root.querySelector(`[data-field="${name}"]`);
+  machine.inService = Boolean(value("inService")?.checked);
+  if (value("fuel")) machine.fuel = value("fuel").value;
+  machine.serialNumber = value("serialNumber").value.trim();
+  machine.yearMade = value("yearMade").value.trim();
+  machine.attachments = value("attachments").value.trim();
+  if (value("liftsPeople")) machine.liftsPeople = value("liftsPeople").checked;
+  const hours = value("hourMeter").value.trim();
+  machine.hourMeter = hours === "" ? null : Number(hours);
+  machine.serviceEveryMonths = Number(value("serviceEveryMonths").value) || machine.serviceEveryMonths;
+  machine.serviceEveryHours = Number(value("serviceEveryHours").value) || machine.serviceEveryHours;
+  await db.putMachine(machine);
+  flash("Machine saved.");
+}
+
+async function recordCheck(token) {
+  const [machineId, itemKey] = token.split(":");
+  const input = document.querySelector(`[data-truck="${machineId}"] [data-date="${itemKey}"]`);
+  const lastDate = input?.value || today();
+  if (!lastDate) return;
+  const existing = (data.checks || []).find((item) => item.machineId === machineId && item.itemKey === itemKey);
+  const check = { machineId, itemKey, lastDate, lastHours: existing?.lastHours ?? null };
+  await db.putCheck(check);
+  data.checks = (data.checks || []).filter((item) => !(item.machineId === machineId && item.itemKey === itemKey));
+  data.checks.push(check);
+  flash("Date recorded.");
+}
+
 async function doExport(kind) {
   const state = { ...data, today: today() };
   if (kind === "json") downloadJson(state);
@@ -499,7 +640,15 @@ async function importJson(file) {
   if (!confirm("Restore replaces every job, machine and planned task in this browser. Continue?")) return;
   const parsed = readBackup(JSON.parse(await file.text()));
   await db.replaceAll(parsed);
-  data = parsed;
+  if (Array.isArray(parsed.machines)) await db.replaceMachines(parsed.machines);
+  if (Array.isArray(parsed.checks)) await db.replaceChecks(parsed.checks);
+  const loaded = await db.loadState();
+  data = loaded;
+  if (!data.machines?.length) {
+    await db.replaceMachines(DEFAULT_FLEET);
+    data.machines = DEFAULT_FLEET.map((machine) => ({ ...machine }));
+  }
+  if (!data.checks) data.checks = [];
   markBackedUp();
   flash("Backup restored.");
 }

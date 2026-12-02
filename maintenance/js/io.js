@@ -10,13 +10,21 @@ export function backupFile(state) {
     assets: state.assets,
     jobs: state.jobs,
     tasks: state.tasks,
+    machines: state.machines || [],
+    checks: state.checks || [],
   };
 }
 
 export function readBackup(data) {
   if (!data || data.format !== "county-plastics-backup" || data.version !== 1) throw new Error("That file is not a County Plastics backup.");
   if (!Array.isArray(data.assets) || !Array.isArray(data.jobs) || !Array.isArray(data.tasks)) throw new Error("The backup is missing its records.");
-  return { assets: data.assets, jobs: data.jobs, tasks: data.tasks };
+  return {
+    assets: data.assets,
+    jobs: data.jobs,
+    tasks: data.tasks,
+    machines: Array.isArray(data.machines) ? data.machines : undefined,
+    checks: Array.isArray(data.checks) ? data.checks : undefined,
+  };
 }
 
 function download(filename, blob) {
@@ -183,7 +191,7 @@ export function applyExcel(state, imported) {
       jobByRef.set(job.ref, job);
     }
   }
-  return { assets, jobs, tasks };
+  return { assets, jobs, tasks, machines: state.machines, checks: state.checks };
 }
 
 function nextRefLocal(jobs) {

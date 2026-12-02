@@ -1,5 +1,5 @@
 const DB_NAME = "county-plastics-maintenance";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -13,6 +13,8 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains("tasks")) db.createObjectStore("tasks", { keyPath: "id" });
       if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+      if (!db.objectStoreNames.contains("machines")) db.createObjectStore("machines", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("checks")) db.createObjectStore("checks", { keyPath: ["machineId", "itemKey"] });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -40,17 +42,19 @@ async function all(store) {
 
 export async function loadState() {
   const db = await openDb();
-  const tx = db.transaction(["assets", "jobs", "tasks", "meta"], "readonly");
-  const [assets, jobs, tasks, metaRows] = await Promise.all([
+  const tx = db.transaction(["assets", "jobs", "tasks", "meta", "machines", "checks"], "readonly");
+  const [assets, jobs, tasks, metaRows, machines, checks] = await Promise.all([
     all(tx.objectStore("assets")),
     all(tx.objectStore("jobs")),
     all(tx.objectStore("tasks")),
     all(tx.objectStore("meta")),
+    all(tx.objectStore("machines")),
+    all(tx.objectStore("checks")),
   ]);
   await txDone(tx);
   db.close();
   const meta = Object.fromEntries(metaRows.map((row) => [row.key, row.value]));
-  return { assets, jobs, tasks, meta };
+  return { assets, jobs, tasks, meta, machines, checks };
 }
 
 export async function replaceAll(data) {
@@ -95,6 +99,40 @@ export async function deleteAsset(id) {
   const db = await openDb();
   const tx = db.transaction("assets", "readwrite");
   tx.objectStore("assets").delete(id);
+  await txDone(tx);
+  db.close();
+}
+
+export async function replaceMachines(machines) {
+  const db = await openDb();
+  const tx = db.transaction("machines", "readwrite");
+  tx.objectStore("machines").clear();
+  for (const machine of machines) tx.objectStore("machines").put(machine);
+  await txDone(tx);
+  db.close();
+}
+
+export async function replaceChecks(checks) {
+  const db = await openDb();
+  const tx = db.transaction("checks", "readwrite");
+  tx.objectStore("checks").clear();
+  for (const check of checks) tx.objectStore("checks").put(check);
+  await txDone(tx);
+  db.close();
+}
+
+export async function putMachine(machine) {
+  const db = await openDb();
+  const tx = db.transaction("machines", "readwrite");
+  tx.objectStore("machines").put(machine);
+  await txDone(tx);
+  db.close();
+}
+
+export async function putCheck(check) {
+  const db = await openDb();
+  const tx = db.transaction("checks", "readwrite");
+  tx.objectStore("checks").put(check);
   await txDone(tx);
   db.close();
 }

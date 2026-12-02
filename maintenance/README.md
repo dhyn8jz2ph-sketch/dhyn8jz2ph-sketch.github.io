@@ -4,6 +4,8 @@ This folder is a static site. It runs in Microsoft Edge or Google Chrome, works 
 
 The records stay in this browser (IndexedDB). Use **Backup and export** to keep a JSON file, which is the same backup the desktop app writes, or an Excel workbook.
 
+**Compliance** is the legal planner for the seven forklifts and for G1 (USI 37) and G2 (Zerma 700/1000). Open a machine for its schedule, the jobs already in the book, and the printable sheet. A missing date shows as ? NO RECORD. ⛔ OUT OF SERVICE is not counted as overdue.
+
 ## Put it on the desktop
 
 1. Host this folder on any static site. On GitHub Pages, the files can live at the site root or in a subfolder such as `/maintenance/`. Paths are relative, so a subfolder works.
