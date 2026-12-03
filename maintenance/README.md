@@ -2,7 +2,7 @@
 
 This folder is a static site. It runs in Microsoft Edge or Google Chrome, works offline after the first visit, and can be installed to the desktop with its own icon and window. There is no installer and no unsigned program for Windows Smart App Control to block.
 
-The records stay in this browser (IndexedDB). Use **Backup and export** to keep a JSON file, which is the same backup the desktop app writes, or an Excel workbook.
+The records stay in this browser (IndexedDB). Use **Backup and export** to keep a JSON file, which is the same backup the desktop app writes, or an Excel workbook. The home screen and the backup screen show the version, for example Version 1.5 · 3 Dec 2026. The number lives in `js/version.js`.
 
 **Compliance** is the legal planner for the seven forklifts and for G1 (USI 37) and G2 (Zerma 700/1000). Open a machine for its schedule, the jobs already in the book, and the printable sheet. A missing date shows as ? NO RECORD. ⛔ OUT OF SERVICE is not counted as overdue.
 

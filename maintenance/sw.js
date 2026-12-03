@@ -1,4 +1,6 @@
-const CACHE = "cp-maintenance-v4";
+import { APP_VERSION, CACHE_NAME, VERSION_LABEL } from "./js/version.js";
+
+const CACHE = CACHE_NAME;
 const FILES = [
   "./index.html",
   "./manifest.json",
@@ -7,6 +9,7 @@ const FILES = [
   "./js/db.js",
   "./js/logic.js",
   "./js/io.js",
+  "./js/version.js",
   "./js/compliance.js",
   "./data/seed.json",
   "./vendor/xlsx.full.min.js",
@@ -26,7 +29,15 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const old = keys.filter((key) => key !== CACHE);
+    await Promise.all(old.map((key) => caches.delete(key)));
+    await self.clients.claim();
+    if (old.length === 0) return;
+    const clients = await self.clients.matchAll({ type: "window" });
+    for (const client of clients) client.postMessage({ type: "updated", version: APP_VERSION, label: VERSION_LABEL });
+  })());
 });
 
 self.addEventListener("fetch", (event) => {

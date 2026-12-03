@@ -1,11 +1,13 @@
 /** JSON backup (same shape as the desktop app) plus Excel and CSV. */
 
+import { APP_VERSION } from "./version.js";
 import { formatUk, naturalCompare, planRows, statusPhrase } from "./logic.js";
 
 export function backupFile(state) {
   return {
     format: "county-plastics-backup",
     version: 1,
+    appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
     assets: state.assets,
     jobs: state.jobs,

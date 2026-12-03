@@ -22,6 +22,8 @@ button { cursor: pointer; }
 .nav button:hover { background: #0f6b8f; }
 .badge { min-width: 1.6em; text-align: center; background: #fff; color: #1f3864; border-radius: 99px; font-size: 13px; padding: 0 6px; }
 .side-foot { margin-top: auto; color: #dce3ee; font-size: 13px; padding-top: 16px; }
+.version { color: #1a1a1a; font-size: 15px; font-weight: 700; margin: 16px 0 0; }
+.side-foot .version { color: #fff; font-size: 13px; font-weight: 700; margin: 8px 0 0; }
 .side-foot strong { color: #fff; display: block; font-size: 12px; letter-spacing: 0.06em; }
 .main { flex: 1; min-width: 0; overflow: auto; padding: 18px 22px 48px; }
 .top { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; margin-bottom: 12px; }

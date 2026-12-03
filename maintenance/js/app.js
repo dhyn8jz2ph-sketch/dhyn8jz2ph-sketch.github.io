@@ -1,4 +1,5 @@
 import * as db from "./db.js";
+import { VERSION_LABEL } from "./version.js";
 import { applyExcel, backupFile, downloadCsv, downloadExcel, downloadJson, readBackup, readExcelFile } from "./io.js";
 import {
   BLADE_CHANGE_STEPS, DEFAULT_FLEET, FORKLIFT_DAILY_CHECKS, GRANULATOR_DAILY_CHECKS, LEGAL_NOTES, fleetViews, statusLabel,
@@ -231,6 +232,7 @@ function home() {
     <div class="section-head"><h2>What the book shows</h2></div>
     ${charts()}
     <p class="note">No pages for Sep 2022 to Jun 2023 are in the scan. 2026 in the book covers January to May only. Jobs done since the last entry stay overdue until they are logged.</p>
+    <p class="version" data-app-version>${esc(VERSION_LABEL)}</p>
   </div>`;
 }
 
@@ -314,6 +316,7 @@ function backup() {
   return `<div data-screen="backup">
     <div class="section-head"><h2>Backup and export</h2>
       <p>The records live in this browser, on this PC. Save a copy before clearing the browser, and when you want the same book on another computer.</p>
+      <p class="version" data-app-version>${esc(VERSION_LABEL)}</p>
     </div>
     <div class="charts">
       <article class="card"><h3>Backup file</h3><p>One JSON file with every job, machine and planned task. The desktop app uses the same file.</p>
@@ -528,7 +531,7 @@ function render() {
       <nav class="nav" aria-label="Sections">
         ${["home", "records", "planner", "compliance", "equipment", "staff", "backup"].map((item) => `<button type="button" data-nav="${item}" aria-current="${screen === item ? "page" : "false"}"><span>${TITLES[item]}</span>${item === "home" && attention ? `<span class="badge">${attention}</span>` : ""}${item === "records" && checks ? `<span class="badge">${checks}</span>` : ""}</button>`).join("")}
       </nav>
-      <div class="side-foot"><strong>ON THIS PC</strong>Records stay in this browser.<div style="margin-top:8px">${esc(formatUk(today()))} · Europe/London</div></div>
+      <div class="side-foot"><strong>ON THIS PC</strong>Records stay in this browser.<div style="margin-top:8px">${esc(formatUk(today()))} · Europe/London</div><div class="version">${esc(VERSION_LABEL)}</div></div>
     </aside>
     <main class="main">
       ${reminder()}
@@ -843,7 +846,10 @@ async function askPersist() {
 }
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type === "updated" && event.data.version) flash(`Updated to version ${event.data.version}`);
+  });
+  navigator.serviceWorker.register("./sw.js", { type: "module" }).catch(() => {});
 }
 
 refresh().then(askPersist).catch((error) => {
