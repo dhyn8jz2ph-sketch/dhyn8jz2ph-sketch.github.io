@@ -108,6 +108,9 @@ dialog header button { background: transparent; color: #fff; border: 2px solid #
   .nav { flex-direction: row; flex-wrap: wrap; }
   .metrics, .charts, .modal-body, .do-list li { grid-template-columns: 1fr; }
 }
+.band { margin: 16px 0 8px; color: #1f3864; font-size: 22px; border-bottom: 3px solid #21b8ee; display: inline-block; }
+.sort-btn { background: transparent; border: 0; padding: 0; font-weight: 700; color: inherit; text-align: left; }
+.add-person { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin: 12px 0; }
 .fleet-card { text-align: left; background: #fff; border: 2px solid #dce3ee; padding: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-height: 110px; }
 .fleet-card.on { border-color: #1f3864; }

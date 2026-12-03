@@ -451,6 +451,15 @@
       "active": true
     },
     {
+      "id": "asset-bld-brew",
+      "code": "BLD-BREW",
+      "name": "Brew room",
+      "category": "Building",
+      "location": "Brew room",
+      "notes": "With the containers and the offices.",
+      "active": true
+    },
+    {
       "id": "asset-svc-boil",
       "code": "SVC-BOIL",
       "name": "Main boiler",

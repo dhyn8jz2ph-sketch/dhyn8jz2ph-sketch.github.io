@@ -1,4 +1,4 @@
-const CACHE = "cp-maintenance-v3";
+const CACHE = "cp-maintenance-v4";
 const FILES = [
   "./index.html",
   "./manifest.json",
@@ -12,6 +12,10 @@ const FILES = [
   "./vendor/xlsx.full.min.js",
   "./icons/logo.png",
   "./icons/banner.png",
+  "./icons/favicon.ico",
+  "./icons/icon-16.png",
+  "./icons/icon-32.png",
+  "./icons/icon-48.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon-512-maskable.png",

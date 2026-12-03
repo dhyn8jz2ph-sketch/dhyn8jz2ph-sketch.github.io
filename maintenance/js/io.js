@@ -1,6 +1,6 @@
 /** JSON backup (same shape as the desktop app) plus Excel and CSV. */
 
-import { formatUk, planRows, statusPhrase } from "./logic.js";
+import { formatUk, naturalCompare, planRows, statusPhrase } from "./logic.js";
 
 export function backupFile(state) {
   return {
@@ -12,6 +12,7 @@ export function backupFile(state) {
     tasks: state.tasks,
     machines: state.machines || [],
     checks: state.checks || [],
+    staff: state.staff || [],
   };
 }
 
@@ -24,6 +25,7 @@ export function readBackup(data) {
     tasks: data.tasks,
     machines: Array.isArray(data.machines) ? data.machines : undefined,
     checks: Array.isArray(data.checks) ? data.checks : undefined,
+    staff: Array.isArray(data.staff) ? data.staff : undefined,
   };
 }
 
@@ -80,6 +82,11 @@ export function downloadExcel(state) {
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(records), "Records");
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(planned), "Planner");
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(equipment), "Equipment");
+  const staffRows = [["Name", "Role or company", "Active", "Group"]];
+  for (const person of [...(state.staff || [])].sort((a, b) => naturalCompare(a.name, b.name))) {
+    staffRows.push([person.name, person.role, person.active ? "Yes" : "No", person.role.trim() || "County Plastics"]);
+  }
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(staffRows), "Staff");
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(checks), "Check these");
   const stamp = state.today.replaceAll("-", "");
   XLSX.writeFile(book, `County-Plastics-maintenance-${stamp}.xlsx`);
@@ -191,7 +198,7 @@ export function applyExcel(state, imported) {
       jobByRef.set(job.ref, job);
     }
   }
-  return { assets, jobs, tasks, machines: state.machines, checks: state.checks };
+  return { assets, jobs, tasks, machines: state.machines, checks: state.checks, staff: state.staff };
 }
 
 function nextRefLocal(jobs) {

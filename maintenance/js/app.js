@@ -4,19 +4,21 @@ import {
   BLADE_CHANGE_STEPS, DEFAULT_FLEET, FORKLIFT_DAILY_CHECKS, GRANULATOR_DAILY_CHECKS, LEGAL_NOTES, fleetViews, statusLabel,
 } from "./compliance.js";
 import {
-  CATEGORIES, filterJobs, formatMoney, formatUk, groupTasks, jobsPerYear, londonToday, nextRef, parseUkDate,
-  planRows, statusCounts, statusPhrase, suggestTaskId, topEquipment,
+  BREW_ROOM, CATEGORIES, assetGroup, compareJobs, filterJobs, formatMoney, formatUk, groupBy, groupTasks, jobsPerYear, londonToday, namesInJobs, naturalCompare, nextRef, parseUkDate,
+  planRows, staffFromNames, staffGroup, staffId, statusCounts, statusPhrase, suggestTaskId, topEquipment,
 } from "./logic.js";
 
 const BACKUP_KEY = "cp-last-backup";
 const SNOOZE_KEY = "cp-backup-snooze";
 
-let data = { assets: [], jobs: [], tasks: [], machines: [], checks: [] };
+let data = { assets: [], jobs: [], tasks: [], machines: [], checks: [], staff: [] };
 let screen = "home";
 let complianceKind = "forklift";
 let selectedMachine = "";
+let recordSort = { key: "date", dir: "desc" };
+let historySort = { key: "date", dir: "desc" };
 let planMode = "attention";
-let filters = { search: "", equipment: "All", category: "All", year: "All", onlyCheck: false };
+let filters = { search: "", equipment: "All", category: "All", year: "All", staff: "All", onlyCheck: false };
 let equipSearch = "";
 let dialog = null;
 let toast = "";
@@ -53,15 +55,30 @@ async function refresh() {
     if (!response.ok) throw new Error("The starting records could not be loaded.");
     const seed = await response.json();
     await db.replaceAll(seed);
-    data = { assets: seed.assets, jobs: seed.jobs, tasks: seed.tasks, machines: [], checks: [] };
+    data = { assets: seed.assets, jobs: seed.jobs, tasks: seed.tasks, machines: [], checks: [], staff: [], meta: {} };
   } else {
     data = loaded;
   }
   if (!data.machines) data.machines = [];
   if (!data.checks) data.checks = [];
+  if (!data.staff) data.staff = [];
+  if (!data.meta) data.meta = {};
   if (data.machines.length === 0) {
     await db.replaceMachines(DEFAULT_FLEET);
     data.machines = DEFAULT_FLEET.map((machine) => ({ ...machine }));
+  }
+  if (data.meta["brew-room"] !== "1") {
+    if (!data.assets.some((asset) => asset.id === BREW_ROOM.id || asset.name.toLowerCase() === "brew room")) {
+      await db.putAsset(BREW_ROOM);
+      data.assets.push({ ...BREW_ROOM });
+    }
+    await db.putMeta("brew-room", "1");
+    data.meta["brew-room"] = "1";
+  }
+  if (data.meta["staff-seeded"] !== "1" && data.staff.length === 0) {
+    data.staff = staffFromNames(namesInJobs(data.jobs));
+    await db.replaceStaff(data.staff);
+    data.meta["staff-seeded"] = "1";
   }
   render();
 }
@@ -204,7 +221,12 @@ function home() {
       <div class="metric"><div class="num">${count.OK}</div><div class="lbl">✓ OK</div></div>
       <div class="metric ${count["NO RECORD"] ? "mark" : ""}"><div class="num">${count["NO RECORD"]}</div><div class="lbl">? No record (add a date)</div></div>
     </div>
-    ${taskList(needs, false)}
+    ${needs.length ? ["OVERDUE", "DUE SOON", "NO RECORD"].map((status) => {
+      const band = needs.filter((row) => row.status === status);
+      if (!band.length) return "";
+      const label = status === "OVERDUE" ? "⚠ OVERDUE" : status === "DUE SOON" ? "◷ DUE SOON" : "? NO RECORD";
+      return `<h3 class="band">${label}</h3>${taskList(band, false)}`;
+    }).join("") : `<p class="empty">Nothing is overdue or due soon. Open the planner to see the jobs that are up to date.</p>`}
     <p class="no-print"><button type="button" class="btn-secondary" data-go-checks title="Show only the handwriting that still needs a second look">⚠ ${checks} reading${checks === 1 ? "" : "s"} to check</button></p>
     <div class="section-head"><h2>What the book shows</h2></div>
     ${charts()}
@@ -213,10 +235,15 @@ function home() {
 }
 
 function records() {
-  const names = ["All", ...Array.from(new Set(data.jobs.map((job) => job.equipmentText))).sort((a, b) => a.localeCompare(b))];
-  const categories = ["All", ...Array.from(new Set(data.jobs.map((job) => job.category))).sort()];
+  const names = Array.from(new Set(data.jobs.map((job) => job.equipmentText)));
+  const equipmentSections = groupBy(names, (name) => assetGroup(data.assets.find((asset) => asset.name === name) || { name }), (name) => name);
+  const categories = ["All", ...Array.from(new Set(data.jobs.map((job) => job.category))).sort((a, b) => naturalCompare(a, b))];
   const years = ["All", ...Array.from(new Set(data.jobs.map((job) => job.date.slice(0, 4)))).sort()];
-  const shown = filterJobs(data.jobs, filters);
+  const extraNames = data.jobs.map((job) => job.doneBy.trim()).filter((name) => name && !(data.staff || []).some((person) => person.name.toLowerCase() === name.toLowerCase()));
+  const people = [...(data.staff || []), ...Array.from(new Set(extraNames)).map((name) => ({ id: name, name, role: "", active: true }))];
+  const staffSections = groupBy(people, staffGroup, (person) => person.name);
+  const shown = filterJobs(data.jobs, filters).slice().sort((a, b) => compareJobs(a, b, recordSort.key, recordSort.dir));
+  const mark = (key) => recordSort.key === key ? (recordSort.dir === "asc" ? " ↑" : " ↓") : "";
   const checks = data.jobs.filter((job) => job.needsCheck).length;
   return `<div data-screen="records">
     <div class="section-head"><h2>Records log</h2>
@@ -224,14 +251,17 @@ function records() {
     </div>
     <div class="filters">
       <label class="field grow">Search<input id="search" value="${esc(filters.search)}" placeholder="e.g. G1, hose, Heli, CP-0042"></label>
-      <label class="field">Equipment<select id="filter-equipment">${names.map((name) => `<option ${name === filters.equipment ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
+      <label class="field">Equipment<select id="filter-equipment"><option ${filters.equipment === "All" ? "selected" : ""}>All</option>${equipmentSections.map((section) => `<optgroup label="${esc(section.group)}">${section.items.map((name) => `<option ${name === filters.equipment ? "selected" : ""}>${esc(name)}</option>`).join("")}</optgroup>`).join("")}</select></label>
+      <label class="field">Done by<select id="filter-staff"><option ${filters.staff === "All" ? "selected" : ""}>All</option>${staffSections.map((section) => `<optgroup label="${esc(section.group)}">${section.items.map((person) => `<option value="${esc(person.name)}" ${person.name === filters.staff ? "selected" : ""}>${esc(person.name)}</option>`).join("")}</optgroup>`).join("")}</select></label>
       <label class="field">Category<select id="filter-category">${categories.map((name) => `<option ${name === filters.category ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
       <label class="field">Year<select id="filter-year">${years.map((name) => `<option ${name === filters.year ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
       <label class="checkline"><input id="filter-check" type="checkbox" ${filters.onlyCheck ? "checked" : ""}> Only readings to check (${checks})</label>
     </div>
     <p class="no-print"><button type="button" class="btn" data-add>Add job</button></p>
     ${shown.length === 0 ? `<p class="empty">No jobs match these filters.</p>` : `<div class="table-wrap"><table>
-      <thead><tr><th>Ref</th><th>Date</th><th>Equipment</th><th>Work done</th><th>Done by</th><th>Parts</th><th>Cost</th><th>Check</th><th>Notes</th><th class="no-print"></th></tr></thead>
+      <thead><tr>
+        ${[["ref", "Ref"], ["date", "Date"], ["equipment", "Equipment"], ["work", "Work done"], ["doneBy", "Done by"], ["parts", "Parts"], ["cost", "Cost"], ["check", "Check"]].map(([key, label]) => `<th><button type="button" class="sort-btn" data-col="${key}">${label}${mark(key)}</button></th>`).join("")}
+        <th>Notes</th><th class="no-print"></th></tr></thead>
       <tbody>${shown.map((job) => `<tr class="${job.needsCheck ? "check" : ""}" data-ref="${esc(job.ref)}">
         <td>${esc(job.ref)}</td><td>${esc(formatUk(job.date, job.precision))}</td><td>${esc(job.equipmentText)}</td><td>${esc(job.workDone)}</td>
         <td>${esc(job.doneBy)}</td><td>${esc(job.parts)}</td><td>${esc(formatMoney(job.cost))}</td><td>${job.needsCheck ? "⚠ Check" : ""}</td>
@@ -264,18 +294,19 @@ function planner() {
 
 function equipment() {
   const q = equipSearch.trim().toLowerCase();
-  const shown = data.assets.filter((asset) => asset.active && (!q || `${asset.code} ${asset.name} ${asset.category} ${asset.location}`.toLowerCase().includes(q)));
+  const shown = data.assets.filter((asset) => !q || `${asset.code} ${asset.name} ${asset.category} ${asset.location}`.toLowerCase().includes(q));
+  const sections = groupBy(shown, assetGroup, (asset) => asset.name);
   return `<div data-screen="equipment">
     <div class="section-head"><h2>Equipment register</h2>
       <p>${data.assets.filter((asset) => asset.active).length} machines and places in use. G1 is the USI 37 granulator. G2 is the Zerma 700/1000 granulator. The forklifts include the Goodsense 2.5t, Goodsense 3.5t, Heli 3t and VOTE 2t. Each forklift needs a LOLER examination every 12 months.</p>
     </div>
     <div class="filters"><label class="field grow">Search equipment<input id="equip-search" value="${esc(equipSearch)}" placeholder="Name or place"></label>
       <button type="button" class="btn" data-add-asset>Add asset</button></div>
-    ${shown.length === 0 ? `<p class="empty">No equipment matches.</p>` : `<div class="table-wrap"><table>
-      <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Location</th><th>Notes</th><th class="no-print"></th></tr></thead>
-      <tbody>${shown.map((asset) => `<tr><td>${esc(asset.code)}</td><td>${esc(asset.name)}</td><td>${esc(asset.category)}</td><td>${esc(asset.location)}</td><td class="muted">${esc(asset.notes)}</td>
+    ${sections.length === 0 ? `<p class="empty">No equipment matches.</p>` : sections.map((section) => `<section class="group"><h3>${esc(section.group)}</h3><div class="table-wrap"><table>
+      <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Location</th><th>Notes</th><th>Active</th><th class="no-print"></th></tr></thead>
+      <tbody>${section.items.map((asset) => `<tr><td>${esc(asset.code)}</td><td>${esc(asset.name)}</td><td>${esc(asset.category)}</td><td>${esc(asset.location)}</td><td class="muted">${esc(asset.notes)}</td><td>${asset.active ? "Yes" : "No"}</td>
         <td class="no-print"><button type="button" class="btn-secondary" data-edit-asset="${esc(asset.id)}">Edit</button></td></tr>`).join("")}
-      </tbody></table></div>`}
+      </tbody></table></div></section>`).join("")}
   </div>`;
 }
 
@@ -325,8 +356,8 @@ function dialogHtml() {
     <div class="modal-body">
       ${dialog.error ? `<p class="form-error">${esc(dialog.error)}</p>` : ""}
       <label class="field">Date<input id="job-date" value="${esc(dialog.dateText)}" placeholder="dd/mm/yyyy"></label>
-      <label class="field">Done by<input id="job-by" value="${esc(dialog.doneBy)}" placeholder="Name or contractor"></label>
-      <label class="field wide">Machine<select id="job-asset"><option value="">Choose a machine</option>${data.assets.filter((asset) => asset.active).map((asset) => `<option value="${esc(asset.id)}" ${asset.id === dialog.assetId ? "selected" : ""}>${esc(asset.name)}</option>`).join("")}</select></label>
+      <label class="field">Done by${doneBySelect("job-by", dialog.doneBy)}${dialog.adding ? `<span class="add-person"><input id="new-person-name" placeholder="Name" aria-label="New person name"><input id="new-person-role" placeholder="Role or company" aria-label="Role or company"><button type="button" class="btn" data-add-person>Add</button></span>` : ""}</label>
+      <label class="field wide">Machine<select id="job-asset"><option value="">Choose a machine</option>${groupBy(data.assets.filter((asset) => asset.active || asset.id === dialog.assetId), assetGroup, (asset) => asset.name).map((section) => `<optgroup label="${esc(section.group)}">${section.items.map((asset) => `<option value="${esc(asset.id)}" ${asset.id === dialog.assetId ? "selected" : ""}>${esc(asset.name)}</option>`).join("")}</optgroup>`).join("")}</select></label>
       <div class="wide"><p class="detail">Recent machines</p><div class="chips">${recent.map((asset) => `<button type="button" class="chip" data-pick-asset="${esc(asset.id)}">${esc(asset.name)}</button>`).join("")}</div></div>
       <div class="wide"><p class="detail">Does this complete a planned task?</p><div class="chips">${related.map((task) => `<button type="button" class="${dialog.taskChoice === task.id ? "chip on" : "chip"}" data-pick-task="${esc(task.id)}">${esc(task.name)}</button>`).join("")}</div></div>
       <label class="field wide">Equipment as written<input id="job-equipment" value="${esc(dialog.equipment)}"></label>
@@ -336,7 +367,7 @@ function dialogHtml() {
       <label class="field">Parts<input id="job-parts" value="${esc(dialog.parts)}"></label>
       <label class="field">Cost (£)<input id="job-cost" value="${esc(dialog.cost)}" inputmode="decimal"></label>
       <label class="field wide">Notes<textarea id="job-notes" rows="2">${esc(dialog.notes)}</textarea></label>
-      <label class="field wide">Planned task<select id="job-task"><option value="">Match from the wording</option><option value="none" ${dialog.taskChoice === "none" ? "selected" : ""}>Do not update a planned task</option>${data.tasks.map((task) => `<option value="${esc(task.id)}" ${dialog.taskChoice === task.id ? "selected" : ""}>${esc(task.name)} — ${esc(task.equipment)}</option>`).join("")}</select></label>
+      <label class="field wide">Planned task<select id="job-task"><option value="">Match from the wording</option><option value="none" ${dialog.taskChoice === "none" ? "selected" : ""}>Do not update a planned task</option>${groupBy(data.tasks, (task) => assetGroup({ name: task.equipment }), (task) => task.name).map((section) => `<optgroup label="${esc(section.group)}">${section.items.map((task) => `<option value="${esc(task.id)}" ${dialog.taskChoice === task.id ? "selected" : ""}>${esc(task.name)} — ${esc(task.equipment)}</option>`).join("")}</optgroup>`).join("")}</select></label>
       <p class="detail wide">${esc(hint)}</p>
       <label class="checkline wide"><input id="job-check" type="checkbox" ${dialog.needsCheck ? "checked" : ""}> Needs checking (uncertain reading)</label>
       ${dialog.needsCheck ? `<label class="field wide">What to check<input id="job-check-reason" value="${esc(dialog.checkReason)}"></label>` : ""}
@@ -360,7 +391,43 @@ function assetDialog() {
   </dialog>`;
 }
 
-const TITLES = { home: "What needs doing", records: "Records", planner: "Planner", compliance: "Compliance", equipment: "Equipment", backup: "Backup and export" };
+const TITLES = { home: "What needs doing", records: "Records", planner: "Planner", compliance: "Compliance", equipment: "Equipment", staff: "Staff", backup: "Backup and export" };
+
+function doneBySelect(id, value) {
+  const people = (data.staff || []).filter((person) => person.active || person.name.toLowerCase() === String(value || "").trim().toLowerCase());
+  const sections = groupBy(people, staffGroup, (person) => person.name);
+  const known = people.some((person) => person.name.toLowerCase() === String(value || "").trim().toLowerCase());
+  return `<select id="${id}" data-doneby>
+    <option value="">Choose a person</option>
+    ${sections.map((section) => `<optgroup label="${esc(section.group)}">${section.items.map((person) => `<option value="${esc(person.name)}" ${person.name === value ? "selected" : ""}>${esc(person.name)}${person.active ? "" : " (inactive)"}</option>`).join("")}</optgroup>`).join("")}
+    ${value && !known ? `<option value="${esc(value)}" selected>${esc(value)}</option>` : ""}
+    <option value="__add__">+ Add new person…</option>
+  </select>`;
+}
+
+function staffScreen() {
+  const sections = groupBy(data.staff || [], staffGroup, (person) => person.name);
+  return `<div data-screen="staff">
+    <div class="section-head"><h2>Staff</h2>
+      <p>People who carry out the work, including outside engineers. The book names Premier FLT on two jobs. A person with past jobs is marked inactive instead of being deleted, so those jobs keep the name.</p>
+    </div>
+    <form class="filters" data-add-staff-form>
+      <label class="field">Name<input id="staff-name" placeholder="Name" required></label>
+      <label class="field">Role or company<input id="staff-role" placeholder="Leave blank for County Plastics"></label>
+      <button type="submit" class="btn">Add person</button>
+    </form>
+    ${sections.length === 0 ? `<p class="empty">No one is on the list yet.</p>` : sections.map((section) => `<section class="group"><h3>${esc(section.group)}</h3><table>
+      <thead><tr><th>Name</th><th>Role or company</th><th>Active</th><th class="no-print"></th></tr></thead>
+      <tbody>${section.items.map((person) => `<tr data-staff="${esc(person.id)}">
+        <td><input data-staff-name value="${esc(person.name)}" aria-label="Name for ${esc(person.name)}"></td>
+        <td><input data-staff-role value="${esc(person.role)}" aria-label="Role for ${esc(person.name)}" placeholder="County Plastics"></td>
+        <td>${person.active ? "Yes" : "No"}</td>
+        <td class="no-print"><button type="button" class="btn" data-save-staff="${esc(person.id)}">Save</button>
+          <button type="button" class="btn-secondary" data-toggle-staff="${esc(person.id)}">${person.active ? "Deactivate" : "Activate"}</button>
+          <button type="button" class="btn-quiet" data-delete-staff="${esc(person.id)}">Delete</button></td>
+      </tr>`).join("")}</tbody></table></section>`).join("")}
+  </div>`;
+}
 
 function pillClass(status) {
   if (status === "OVERDUE") return "pill overdue";
@@ -370,7 +437,7 @@ function pillClass(status) {
 }
 
 function compliance() {
-  const views = fleetViews(data.machines || [], data.checks || [], data.jobs, today()).filter((view) => view.machine.kind === complianceKind);
+  const views = fleetViews(data.machines || [], data.checks || [], data.jobs, today()).filter((view) => view.machine.kind === complianceKind).sort((a, b) => naturalCompare(a.machine.name, b.machine.name));
   const overdue = views.filter((view) => view.countsAsOverdue).length;
   const current = views.find((view) => view.machine.id === selectedMachine) || null;
   const notes = LEGAL_NOTES[complianceKind];
@@ -423,14 +490,14 @@ function machineDetail(view) {
       <tbody>${view.items.map((item) => `<tr>
         <td><strong>${esc(item.title)}</strong><div class="detail">${esc(item.rule)} ${esc(item.detail)}</div></td>
         <td>${esc(item.intervalLabel)}</td>
-        <td>${item.lastDate ? esc(formatUk(item.lastDate)) : "No date yet"}</td>
+        <td>${item.lastDate ? esc(formatUk(item.lastDate)) : "No date yet"}${((data.checks || []).find((check) => check.machineId === machine.id && check.itemKey === item.key)?.doneBy) ? ` · ${esc((data.checks || []).find((check) => check.machineId === machine.id && check.itemKey === item.key).doneBy)}` : ""}</td>
         <td>${item.nextDue ? esc(formatUk(item.nextDue)) : ""}</td>
         <td>${esc(statusLabel(item.status))}</td>
-        <td class="no-print"><div class="record-date"><input type="date" data-date="${esc(item.key)}" value="${esc(today())}" aria-label="Date for ${esc(item.title)}"><button type="button" class="btn" data-record="${esc(machine.id)}:${esc(item.key)}">Record date</button></div></td>
+        <td class="no-print"><div class="record-date"><input type="date" data-date="${esc(item.key)}" value="${esc(today())}" aria-label="Date for ${esc(item.title)}">${doneBySelect(`who-${item.key}`, "")}<button type="button" class="btn" data-record="${esc(machine.id)}:${esc(item.key)}">Record date</button></div></td>
       </tr>`).join("")}</tbody>
     </table>
     <h3 class="screen-table">Defects and repairs already in the book</h3>
-    <div class="screen-table">${view.history.length === 0 ? `<p class="empty">No jobs are linked to this machine yet.</p>` : `<ul>${view.history.slice(0, 12).map((job) => `<li>${esc(formatUk(job.date, job.precision))} ${esc(job.ref)}: ${esc(job.workDone)}</li>`).join("")}</ul>`}</div>
+    <div class="screen-table">${view.history.length === 0 ? `<p class="empty">No jobs are linked to this machine yet.</p>` : `<table><thead><tr>${[["date", "Date"], ["ref", "Ref"], ["work", "Work done"], ["doneBy", "Done by"]].map(([key, label]) => `<th><button type="button" class="sort-btn" data-hist="${key}">${label}${historySort.key === key ? (historySort.dir === "asc" ? " ↑" : " ↓") : ""}</button></th>`).join("")}</tr></thead><tbody>${[...view.history].sort((a, b) => compareJobs(a, b, historySort.key, historySort.dir)).slice(0, 12).map((job) => `<tr><td>${esc(formatUk(job.date, job.precision))}</td><td>${esc(job.ref)}</td><td>${esc(job.workDone)}</td><td>${esc(job.doneBy)}</td></tr>`).join("")}</tbody></table>`}</div>
     <section class="print-only print-sheet">
       <h2>County Plastics Limited</h2>
       <p>Barnfield Mill, Union Street, Tyldesley, Manchester, M29 8AR</p>
@@ -454,12 +521,12 @@ function render() {
   const count = counts();
   const attention = count.OVERDUE + count["DUE SOON"] + count["NO RECORD"];
   const checks = data.jobs.filter((job) => job.needsCheck).length;
-  const body = { home: home, records, planner, compliance, equipment, backup }[screen]();
+  const body = { home: home, records, planner, compliance, equipment, staff: staffScreen, backup }[screen]();
   app.innerHTML = `<div class="app">
     <aside class="sidebar">
       <div class="brand"><img src="icons/logo.png" alt=""><div><strong>COUNTY PLASTICS LIMITED</strong><span>Barnfield Mill, Union Street, Tyldesley, Manchester, M29 8AR</span></div></div>
       <nav class="nav" aria-label="Sections">
-        ${["home", "records", "planner", "compliance", "equipment", "backup"].map((item) => `<button type="button" data-nav="${item}" aria-current="${screen === item ? "page" : "false"}"><span>${TITLES[item]}</span>${item === "home" && attention ? `<span class="badge">${attention}</span>` : ""}${item === "records" && checks ? `<span class="badge">${checks}</span>` : ""}</button>`).join("")}
+        ${["home", "records", "planner", "compliance", "equipment", "staff", "backup"].map((item) => `<button type="button" data-nav="${item}" aria-current="${screen === item ? "page" : "false"}"><span>${TITLES[item]}</span>${item === "home" && attention ? `<span class="badge">${attention}</span>` : ""}${item === "records" && checks ? `<span class="badge">${checks}</span>` : ""}</button>`).join("")}
       </nav>
       <div class="side-foot"><strong>ON THIS PC</strong>Records stay in this browser.<div style="margin-top:8px">${esc(formatUk(today()))} · Europe/London</div></div>
     </aside>
@@ -475,10 +542,38 @@ function render() {
   if (open && !open.open) open.showModal();
 }
 
+app.addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-add-staff-form")) return;
+  event.preventDefault();
+  const name = document.getElementById("staff-name")?.value.trim() || "";
+  const role = document.getElementById("staff-role")?.value.trim() || "";
+  if (!name) { flash("Enter a name."); return; }
+  if ((data.staff || []).some((person) => person.name.toLowerCase() === name.toLowerCase())) { flash(`${name} is already on the staff list.`); return; }
+  const person = { id: staffId(name), name, role, active: true };
+  await db.putStaff(person);
+  data.staff.push(person);
+  flash(`${name} added.`);
+});
+
 app.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target) return;
   if (target.dataset.nav) { screen = target.dataset.nav; render(); return; }
+  if (target.dataset.col) {
+    recordSort = recordSort.key === target.dataset.col ? { key: target.dataset.col, dir: recordSort.dir === "asc" ? "desc" : "asc" } : { key: target.dataset.col, dir: target.dataset.col === "date" ? "desc" : "asc" };
+    render();
+    return;
+  }
+  if (target.dataset.hist) {
+    historySort = historySort.key === target.dataset.hist ? { key: target.dataset.hist, dir: historySort.dir === "asc" ? "desc" : "asc" } : { key: target.dataset.hist, dir: target.dataset.hist === "date" ? "desc" : "asc" };
+    render();
+    return;
+  }
+  if (target.dataset.addPerson !== undefined) { await addPersonFromDialog(); return; }
+  if (target.dataset.saveStaff) { await saveStaffRow(target.dataset.saveStaff, null); return; }
+  if (target.dataset.toggleStaff) { await saveStaffRow(target.dataset.toggleStaff, "toggle"); return; }
+  if (target.dataset.deleteStaff) { await removeStaff(target.dataset.deleteStaff); return; }
   if (target.dataset.kind) { complianceKind = target.dataset.kind; selectedMachine = ""; render(); return; }
   if (target.dataset.machine) { selectedMachine = target.dataset.machine; render(); return; }
   if (target.dataset.saveMachine) { await saveMachine(target.dataset.saveMachine); return; }
@@ -536,6 +631,15 @@ app.addEventListener("change", async (event) => {
   if (target.id === "filter-category") { filters.category = target.value; render(); return; }
   if (target.id === "filter-year") { filters.year = target.value; render(); return; }
   if (target.id === "filter-check") { filters.onlyCheck = target.checked; render(); return; }
+  if (target.id === "filter-staff") { filters.staff = target.value; render(); return; }
+  if (target.id === "job-by") {
+    readDialog();
+    if (target.value === "__add__") dialog.adding = true;
+    else dialog.adding = false;
+    if (target.value === "__add__") dialog.doneBy = dialog.doneBy === "__add__" ? "" : dialog.doneBy;
+    render();
+    return;
+  }
   if (target.id === "equip-search") { equipSearch = target.value; render(); return; }
   if (target.id === "job-asset") { readDialog(); chooseAsset(target.value); render(); return; }
   if (target.id === "job-check") { readDialog(); render(); return; }
@@ -556,7 +660,8 @@ function readDialog() {
   if (!dialog || dialog.kind === "asset") return;
   const value = (id) => document.getElementById(id)?.value ?? dialog[id];
   dialog.dateText = value("job-date");
-  dialog.doneBy = value("job-by");
+  const by = value("job-by");
+  if (by !== "__add__") dialog.doneBy = by;
   dialog.equipment = value("job-equipment");
   dialog.category = value("job-category");
   dialog.work = value("job-work");
@@ -594,6 +699,55 @@ async function saveAsset() {
   dialog = null; flash("Asset saved.");
 }
 
+async function addPersonFromDialog() {
+  readDialog();
+  const name = document.getElementById("new-person-name")?.value.trim() || "";
+  const role = document.getElementById("new-person-role")?.value.trim() || "";
+  if (!name) { flash("Enter a name."); return; }
+  if ((data.staff || []).some((person) => person.name.toLowerCase() === name.toLowerCase())) { flash(`${name} is already on the staff list.`); return; }
+  const person = { id: staffId(name), name, role, active: true };
+  await db.putStaff(person);
+  data.staff.push(person);
+  dialog.doneBy = name;
+  dialog.adding = false;
+  flash(`${name} added.`);
+}
+
+async function saveStaffRow(id, mode) {
+  const person = (data.staff || []).find((item) => item.id === id);
+  const row = document.querySelector(`[data-staff="${id}"]`);
+  if (!person || !row) return;
+  const name = row.querySelector("[data-staff-name]").value.trim();
+  const role = row.querySelector("[data-staff-role]").value.trim();
+  if (!name) { flash("Enter a name."); return; }
+  const previous = person.name;
+  person.name = name;
+  person.role = role;
+  if (mode === "toggle") person.active = !person.active;
+  await db.putStaff(person);
+  if (previous.toLowerCase() !== name.toLowerCase()) {
+    for (const job of data.jobs) if (job.doneBy.trim().toLowerCase() === previous.toLowerCase()) { job.doneBy = name; await db.putJob(job); }
+    for (const check of data.checks || []) if ((check.doneBy || "").trim().toLowerCase() === previous.toLowerCase()) { check.doneBy = name; await db.putCheck(check); }
+  }
+  flash("Person saved.");
+}
+
+async function removeStaff(id) {
+  const person = (data.staff || []).find((item) => item.id === id);
+  if (!person) return;
+  const used = data.jobs.some((job) => job.doneBy.trim().toLowerCase() === person.name.trim().toLowerCase())
+    || (data.checks || []).some((check) => (check.doneBy || "").trim().toLowerCase() === person.name.trim().toLowerCase());
+  if (used) {
+    person.active = false;
+    await db.putStaff(person);
+    flash(`${person.name} has jobs in the book, so they stay on the list as inactive.`);
+  } else {
+    await db.deleteStaffRow(id);
+    data.staff = data.staff.filter((item) => item.id !== id);
+    flash(`${person.name} removed.`);
+  }
+}
+
 async function saveMachine(id) {
   const machine = (data.machines || []).find((item) => item.id === id);
   const root = document.querySelector(`[data-truck="${id}"]`);
@@ -619,7 +773,8 @@ async function recordCheck(token) {
   const lastDate = input?.value || today();
   if (!lastDate) return;
   const existing = (data.checks || []).find((item) => item.machineId === machineId && item.itemKey === itemKey);
-  const check = { machineId, itemKey, lastDate, lastHours: existing?.lastHours ?? null };
+  const who = document.getElementById(`who-${itemKey}`)?.value || "";
+  const check = { machineId, itemKey, lastDate, lastHours: existing?.lastHours ?? null, doneBy: who === "__add__" ? "" : who };
   await db.putCheck(check);
   data.checks = (data.checks || []).filter((item) => !(item.machineId === machineId && item.itemKey === itemKey));
   data.checks.push(check);
@@ -642,6 +797,7 @@ async function importJson(file) {
   await db.replaceAll(parsed);
   if (Array.isArray(parsed.machines)) await db.replaceMachines(parsed.machines);
   if (Array.isArray(parsed.checks)) await db.replaceChecks(parsed.checks);
+  if (Array.isArray(parsed.staff)) await db.replaceStaff(parsed.staff);
   const loaded = await db.loadState();
   data = loaded;
   if (!data.machines?.length) {
@@ -649,6 +805,15 @@ async function importJson(file) {
     data.machines = DEFAULT_FLEET.map((machine) => ({ ...machine }));
   }
   if (!data.checks) data.checks = [];
+  if (!data.staff) data.staff = [];
+  if (!data.assets.some((asset) => asset.id === BREW_ROOM.id || asset.name.toLowerCase() === "brew room")) {
+    await db.putAsset(BREW_ROOM);
+    data.assets.push({ ...BREW_ROOM });
+  }
+  if (data.staff.length === 0) {
+    data.staff = staffFromNames(namesInJobs(data.jobs));
+    await db.replaceStaff(data.staff);
+  }
   markBackedUp();
   flash("Backup restored.");
 }

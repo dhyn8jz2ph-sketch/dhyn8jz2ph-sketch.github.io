@@ -190,7 +190,7 @@ function urgency(row) {
 
 export function groupTasks(rows) {
   const placed = rows.map((row) => ({ row, place: taskPlace(row) }));
-  placed.sort((a, b) => a.place.groupOrder - b.place.groupOrder || a.place.machine.localeCompare(b.place.machine) || urgency(a.row) - urgency(b.row));
+  placed.sort((a, b) => compareGroups(a.place.group, b.place.group) || naturalCompare(a.place.machine, b.place.machine) || naturalCompare(a.row.name, b.row.name));
   const sections = [];
   for (const item of placed) {
     let section = sections.find((entry) => entry.group === item.place.group);
@@ -221,9 +221,93 @@ export function filterJobs(jobs, query) {
     if (query.category !== "All" && job.category !== query.category) return false;
     if (query.year !== "All" && !job.date.startsWith(query.year)) return false;
     if (query.equipment !== "All" && job.equipmentText !== query.equipment) return false;
+    if (query.staff && query.staff !== "All" && job.doneBy.trim().toLowerCase() !== query.staff.trim().toLowerCase()) return false;
     if (query.onlyCheck && !job.needsCheck) return false;
     return true;
   }).sort((a, b) => b.date.localeCompare(a.date) || b.ref.localeCompare(a.ref));
 }
 
 export const CATEGORIES = ["Building", "Building services", "Compressor", "Electrical", "Forklift", "Granulator", "Housekeeping", "IT / Network", "Office", "Other machinery", "Pallet truck", "Security", "Welfare"];
+
+export function naturalCompare(a, b) {
+  return String(a).localeCompare(String(b), "en", { numeric: true, sensitivity: "base" });
+}
+
+export function compareGroups(a, b) {
+  if (a === b) return 0;
+  if (a === "Other") return 1;
+  if (b === "Other") return -1;
+  return naturalCompare(a, b);
+}
+
+export function groupBy(items, groupOf, labelOf) {
+  const buckets = new Map();
+  for (const item of items) {
+    const group = groupOf(item);
+    const list = buckets.get(group) || [];
+    list.push(item);
+    buckets.set(group, list);
+  }
+  for (const list of buckets.values()) list.sort((a, b) => naturalCompare(labelOf(a), labelOf(b)));
+  return [...buckets.entries()].sort((a, b) => compareGroups(a[0], b[0])).map(([group, grouped]) => ({ group, items: grouped }));
+}
+
+const BUILDING = new Set(["building", "building services", "welfare", "security", "housekeeping", "office"]);
+
+export function assetGroup(asset) {
+  const category = String(asset.category || "").toLowerCase();
+  const name = String(asset.name || "").toLowerCase();
+  const id = String(asset.id || "").toLowerCase();
+  if (category === "forklift" || id.startsWith("asset-flt") || /\bforklift\b|\bflt\b/.test(name)) return "Forklifts";
+  if (category === "granulator" || id.startsWith("asset-grn") || id.startsWith("asset-aux") || /granulator/.test(name)) return "Granulators";
+  if (category === "pallet truck" || id.startsWith("asset-pt") || /pallet/.test(name)) return "Pallet trucks";
+  if (BUILDING.has(category) || id.startsWith("asset-bld") || id === "asset-svc-boil" || /container|office|boiler|toilet|workshop|yard|gate|roof|drain|door|warehouse|signage|railing|gangway|stockroom|brew/.test(name)) return "Buildings and site";
+  return "Other";
+}
+
+export function staffGroup(person) {
+  return String(person.role || "").trim() || "County Plastics";
+}
+
+export function staffId(name) {
+  const slug = String(name).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "person";
+  return `staff-${slug}`;
+}
+
+export function namesInJobs(jobs) {
+  const seen = new Map();
+  for (const job of jobs) {
+    const name = String(job.doneBy || "").trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (!seen.has(key)) seen.set(key, name);
+  }
+  return [...seen.values()].sort(naturalCompare);
+}
+
+export function staffFromNames(names) {
+  return names.map((name) => ({ id: staffId(name), name, role: /premier/i.test(name) ? "Outside contractor" : "", active: true }));
+}
+
+export const BREW_ROOM = {
+  id: "asset-bld-brew",
+  code: "BLD-BREW",
+  name: "Brew room",
+  category: "Building",
+  location: "Brew room",
+  notes: "With the containers and the offices.",
+  active: true,
+};
+
+export function compareJobs(a, b, key, dir) {
+  const sign = dir === "asc" ? 1 : -1;
+  let cmp = 0;
+  if (key === "date") cmp = a.date.localeCompare(b.date) || naturalCompare(a.ref, b.ref);
+  else if (key === "cost") cmp = (a.cost ?? -1) - (b.cost ?? -1);
+  else if (key === "check") cmp = Number(a.needsCheck) - Number(b.needsCheck);
+  else {
+    const value = (job) => key === "ref" ? job.ref : key === "equipment" ? job.equipmentText : key === "work" ? job.workDone : key === "doneBy" ? job.doneBy : job.parts;
+    cmp = naturalCompare(value(a), value(b));
+  }
+  return cmp * sign;
+}
