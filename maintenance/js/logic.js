@@ -123,27 +123,33 @@ export function statusPhrase(row) {
   return label;
 }
 
-export function planRows(tasks, jobs, todayIso, hours = []) {
+export function planRows(tasks, jobs, todayIso, hours = [], skips = []) {
   const rows = tasks.map((task) => {
     const matched = jobs.filter((job) => jobCompletesTask(job, task)).sort((a, b) => b.date.localeCompare(a.date) || b.ref.localeCompare(a.ref));
     const last = matched[0];
     const unit = task.intervalUnit || "months";
     const value = Number(task.intervalValue || task.intervalMonths || 1);
+    const skip = [...skips].filter((item) => item.taskId === task.id && !item.removed).sort((a, b) => b.date.localeCompare(a.date))[0];
+    const useSkip = skip && (!last || skip.date >= last.date);
+    const anchor = useSkip ? skip.date : last?.date;
     if (unit === "hours") {
       const latest = [...hours].filter((item) => item.assetId && item.assetId === task.assetId).sort((a, b) => b.date.localeCompare(a.date))[0];
-      const base = task.serviceHours == null || task.serviceHours === "" ? null : Number(task.serviceHours);
+      const base = useSkip && skip.hours != null ? Number(skip.hours) : task.serviceHours == null || task.serviceHours === "" ? null : Number(task.serviceHours);
+      if (useSkip && (base == null || !latest)) {
+        return { ...task, lastDone: anchor, lastPrecision: "day", nextDue: null, days: null, status: "OK", matchedJobRef: last?.ref || null, hourLeft: value };
+      }
       if (!latest || base == null) {
         return { ...task, lastDone: last?.date || null, lastPrecision: last?.precision || null, nextDue: null, days: null, status: "NO RECORD", matchedJobRef: last?.ref || null, hourLeft: null };
       }
       const left = base + value - Number(latest.hours);
       const status = left < 0 ? "OVERDUE" : left <= 50 ? "DUE SOON" : "OK";
-      return { ...task, lastDone: last?.date || null, lastPrecision: last?.precision || null, nextDue: null, days: null, status, matchedJobRef: last?.ref || null, hourLeft: left };
+      return { ...task, lastDone: anchor || last?.date || null, lastPrecision: useSkip ? "day" : last?.precision || null, nextDue: null, days: null, status, matchedJobRef: last?.ref || null, hourLeft: left };
     }
-    if (!last) return { ...task, lastDone: null, lastPrecision: null, nextDue: null, days: null, status: "NO RECORD", matchedJobRef: null, hourLeft: null };
-    const nextDue = unit === "days" ? addDays(last.date, value) : unit === "weeks" ? addDays(last.date, value * 7) : addMonths(last.date, value);
+    if (!anchor) return { ...task, lastDone: null, lastPrecision: null, nextDue: null, days: null, status: "NO RECORD", matchedJobRef: null, hourLeft: null };
+    const nextDue = unit === "days" ? addDays(anchor, value) : unit === "weeks" ? addDays(anchor, value * 7) : addMonths(anchor, value);
     const days = daysBetween(todayIso, nextDue);
     const status = days < 0 ? "OVERDUE" : days <= DUE_SOON_DAYS ? "DUE SOON" : "OK";
-    return { ...task, lastDone: last.date, lastPrecision: last.precision, nextDue, days, status, matchedJobRef: last.ref };
+    return { ...task, lastDone: anchor, lastPrecision: useSkip ? "day" : last.precision, nextDue, days, status, matchedJobRef: last?.ref || null, hourLeft: null };
   });
   rows.sort((a, b) => {
     const at = a.nextDue ? Date.parse(a.nextDue + "T00:00:00Z") : 0;

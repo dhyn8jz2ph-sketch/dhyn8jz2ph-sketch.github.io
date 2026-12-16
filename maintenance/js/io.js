@@ -17,6 +17,7 @@ export function backupFile(state) {
     staff: state.staff || [],
     hours: state.hours || [],
     defects: state.defects || [],
+    skips: state.skips || [],
   };
 }
 
@@ -32,6 +33,7 @@ export function readBackup(data) {
     staff: Array.isArray(data.staff) ? data.staff : undefined,
     hours: Array.isArray(data.hours) ? data.hours : undefined,
     defects: Array.isArray(data.defects) ? data.defects : undefined,
+    skips: Array.isArray(data.skips) ? data.skips : undefined,
   };
 }
 
@@ -76,7 +78,7 @@ export function downloadExcel(state) {
     records.push([job.ref, formatUk(job.date, job.precision), job.precision, job.equipmentText, job.category, job.workDone, job.doneBy, job.parts, job.notes, job.cost ?? "", job.needsCheck ? "Yes" : "", job.checkReason, job.planTaskId ? (taskName.get(job.planTaskId) || "") : ""]);
   }
   const planned = [["Task", "Equipment", "Interval months", "Basis", "Last done", "Next due", "Status", "Evidence"]];
-  for (const row of planRows(state.tasks, state.jobs, state.today)) {
+  for (const row of planRows(state.tasks, state.jobs, state.today, state.hours || [], state.skips || [])) {
     planned.push([row.name, row.equipment, row.intervalMonths, row.basis, row.lastDone ? formatUk(row.lastDone, row.lastPrecision) : "", row.nextDue ? formatUk(row.nextDue, "day") : "", statusPhrase(row), row.evidence]);
   }
   const equipment = [["Code", "Name", "Category", "Location", "Notes", "Active"], ...state.assets.map((asset) => [asset.code, asset.name, asset.category, asset.location, asset.notes, asset.active ? "Yes" : "No"])];
@@ -100,6 +102,9 @@ export function downloadExcel(state) {
   for (const row of [...(state.defects || [])].sort((a, b) => b.date.localeCompare(a.date))) defectRows.push([formatUk(row.date), row.equipmentText || "", row.title, row.status === "closed" ? "✓ CLOSED" : "⚠ OPEN", row.putsOutOfService ? "Yes" : "", row.detail || ""]);
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(hourRows), "Hour readings");
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(defectRows), "Defects");
+  const skipRows = [["Date", "Routine", "Machine", "Item", "Reason", "Removed"]];
+  for (const row of [...(state.skips || [])].sort((a, b) => b.date.localeCompare(a.date))) skipRows.push([formatUk(row.date), row.taskName || "", row.machineName || "", row.itemKey || "", row.reason || "", row.removed ? "Yes" : ""]);
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(skipRows), "Skips");
   const stamp = state.today.replaceAll("-", "");
   XLSX.writeFile(book, `County-Plastics-maintenance-${stamp}.xlsx`);
 }
@@ -210,7 +215,7 @@ export function applyExcel(state, imported) {
       jobByRef.set(job.ref, job);
     }
   }
-  return { assets, jobs, tasks, machines: state.machines, checks: state.checks, staff: state.staff, hours: state.hours, defects: state.defects };
+  return { assets, jobs, tasks, machines: state.machines, checks: state.checks, staff: state.staff, hours: state.hours, defects: state.defects, skips: state.skips };
 }
 
 function nextRefLocal(jobs) {

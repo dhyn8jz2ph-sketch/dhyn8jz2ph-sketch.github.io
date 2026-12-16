@@ -5,14 +5,14 @@ import {
   BLADE_CHANGE_STEPS, DEFAULT_FLEET, FORKLIFT_DAILY_CHECKS, GRANULATOR_DAILY_CHECKS, LEGAL_NOTES, fleetViews, statusLabel,
 } from "./compliance.js";
 import {
-  BREW_ROOM, CATEGORIES, assetGroup, compareJobs, filterJobs, formatMoney, formatUk, groupBy, groupTasks, jobsPerYear, londonToday, namesInJobs, naturalCompare, nextRef, parseUkDate,
+  BREW_ROOM, CATEGORIES, addMonths, assetGroup, compareJobs, daysBetween, filterJobs, formatMoney, formatUk, groupBy, groupTasks, jobsPerYear, londonToday, namesInJobs, naturalCompare, nextRef, parseUkDate,
   planRows, staffFromNames, staffGroup, staffId, statusCounts, statusPhrase, suggestTaskId, topEquipment,
 } from "./logic.js";
 
 const BACKUP_KEY = "cp-last-backup";
 const SNOOZE_KEY = "cp-backup-snooze";
 
-let data = { assets: [], jobs: [], tasks: [], machines: [], checks: [], staff: [] };
+let data = { assets: [], jobs: [], tasks: [], machines: [], checks: [], staff: [], hours: [], defects: [], skips: [] };
 let screen = "home";
 let complianceKind = "forklift";
 let selectedMachine = "";
@@ -37,7 +37,7 @@ function esc(value) {
 
 function today() { return londonToday(); }
 
-function rows() { return planRows(data.tasks, data.jobs, today(), data.hours || []); }
+function rows() { return planRows(data.tasks, data.jobs, today(), data.hours || [], data.skips || []); }
 
 function flash(text, restore) {
   toast = text;
@@ -108,7 +108,7 @@ async function refresh() {
     if (!response.ok) throw new Error("The starting records could not be loaded.");
     const seed = await response.json();
     await db.replaceAll(seed);
-    data = { assets: seed.assets, jobs: seed.jobs, tasks: seed.tasks, machines: [], checks: [], staff: [], hours: [], defects: [], meta: {} };
+    data = { assets: seed.assets, jobs: seed.jobs, tasks: seed.tasks, machines: [], checks: [], staff: [], hours: [], defects: [], skips: [], meta: {} };
   } else {
     data = loaded;
   }
@@ -117,6 +117,7 @@ async function refresh() {
   if (!data.staff) data.staff = [];
   if (!data.hours) data.hours = [];
   if (!data.defects) data.defects = [];
+  if (!data.skips) data.skips = [];
   if (!data.meta) data.meta = {};
   if (data.machines.length === 0) {
     await db.replaceMachines(DEFAULT_FLEET);
@@ -229,6 +230,7 @@ function taskList(list, withExtra) {
                 </div>
                 <span class="pill ${row.status === "OVERDUE" ? "overdue" : row.status === "DUE SOON" ? "soon" : row.status === "NO RECORD" ? "none" : "ok"}" data-status="${esc(row.status)}">${esc(statusPhrase(row))}</span>
                 <button type="button" class="btn" data-log="${esc(row.id)}" title="Log this job against ${esc(row.name)}">Mark done</button>
+                ${row.status === "OVERDUE" || row.status === "DUE SOON" ? `<button type="button" class="btn-quiet" data-ask-skip="${esc(row.id)}">🗑 Delete</button>` : ""}
                 ${withExtra ? `<div class="plan-extra">${row.statutory ? `<span class="tag">Legal</span>` : ""}
                   <button type="button" class="btn-secondary" data-edit-task="${esc(row.id)}">Edit</button>
                   <button type="button" class="btn-quiet" data-delete-task="${esc(row.id)}">Delete</button>
@@ -420,6 +422,7 @@ function dialogHtml() {
   if (dialog.kind === "asset") return assetDialog();
   if (dialog.kind === "routine") return routineDialog();
   if (dialog.kind === "remove") return removeDialog();
+  if (dialog.kind === "skip") return skipDialog();
   const recent = [];
   const seen = new Set();
   for (const job of [...data.jobs].sort((a, b) => b.date.localeCompare(a.date))) {
@@ -498,6 +501,41 @@ function routineDialog() {
   </dialog>`;
 }
 
+function skipDialog() {
+  return `<dialog data-skip-dialog><header><h2>🗑 Delete</h2><button type="button" data-close>Close</button></header>
+    <div class="modal-body">
+      <p><strong>${esc(dialog.name)}</strong> is ${dialog.status === "DUE SOON" ? "due soon" : "overdue"}. Skip this one clears only this occurrence and sets the next due date from today. Delete routine removes it.</p>
+      <label class="field wide">Reason, optional<input id="skip-reason" placeholder="Not required this time"></label>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn-secondary" data-close>Cancel</button> <button type="button" class="btn" data-skip-yes>Skip this one</button> <button type="button" class="btn-quiet" data-delete-routine>Delete routine</button></div>
+  </dialog>`;
+}
+
+function latestSkip(match) {
+  return (data.skips || []).filter(match).sort((a, b) => b.date.localeCompare(a.date))[0];
+}
+
+function applyComplianceSkip(item, machineId) {
+  const skip = latestSkip((row) => row.machineId === machineId && row.itemKey === item.key);
+  if (!skip) return item;
+  if (skip.removed) return null;
+  if (item.lastDate && item.lastDate > skip.date) return item;
+  const months = Number((/Every (\d+) months/.exec(item.intervalLabel || "") || [])[1] || 0);
+  if (!months) return { ...item, status: "OK", days: 0, nextDue: skip.date, detail: skip.reason ? `Skipped. ${skip.reason}` : "Skipped. Next due is counted from that day." };
+  const nextDue = addMonths(skip.date, months);
+  const days = daysBetween(today(), nextDue);
+  const status = days < 0 ? "OVERDUE" : days <= 30 ? "DUE SOON" : "OK";
+  return { ...item, nextDue, days, status, detail: skip.reason ? `Skipped. ${skip.reason}` : "Skipped. Next due is counted from that day." };
+}
+
+function applySkips(view) {
+  const items = view.items.map((item) => applyComplianceSkip(item, view.machine.id)).filter(Boolean);
+  const rank = { OVERDUE: 0, "DUE SOON": 1, "NO RECORD": 2, OK: 3 };
+  const open = items.filter((item) => item.status !== "OK").sort((a, b) => rank[a.status] - rank[b.status]);
+  const headline = view.machine.inService ? (open[0]?.status || "OK") : "OUT OF SERVICE";
+  return { ...view, items, headline, nextItem: open[0] || null, countsAsOverdue: view.machine.inService && items.some((item) => item.status === "OVERDUE") };
+}
+
 function removeDialog() {
   const name = dialog.item.name;
   const count = dialog.count;
@@ -558,7 +596,7 @@ function pillClass(status) {
 }
 
 function compliance() {
-  const views = fleetViews(data.machines || [], data.checks || [], data.jobs, today()).filter((view) => view.machine.kind === complianceKind).sort((a, b) => naturalCompare(a.machine.name, b.machine.name));
+  const views = fleetViews(data.machines || [], data.checks || [], data.jobs, today()).map(applySkips).filter((view) => view.machine.kind === complianceKind).sort((a, b) => naturalCompare(a.machine.name, b.machine.name));
   const overdue = views.filter((view) => view.countsAsOverdue).length;
   const current = views.find((view) => view.machine.id === selectedMachine) || null;
   const notes = LEGAL_NOTES[complianceKind];
@@ -614,7 +652,7 @@ function machineDetail(view) {
         <td>${item.lastDate ? esc(formatUk(item.lastDate)) : "No date yet"}${((data.checks || []).find((check) => check.machineId === machine.id && check.itemKey === item.key)?.doneBy) ? ` · ${esc((data.checks || []).find((check) => check.machineId === machine.id && check.itemKey === item.key).doneBy)}` : ""}</td>
         <td>${item.nextDue ? esc(formatUk(item.nextDue)) : ""}</td>
         <td>${esc(statusLabel(item.status))}</td>
-        <td class="no-print"><div class="record-date"><input type="date" data-date="${esc(item.key)}" value="${esc(today())}" aria-label="Date for ${esc(item.title)}">${doneBySelect(`who-${item.key}`, "")}<button type="button" class="btn" data-record="${esc(machine.id)}:${esc(item.key)}">Record date</button></div></td>
+        <td class="no-print"><div class="record-date"><input type="date" data-date="${esc(item.key)}" value="${esc(today())}" aria-label="Date for ${esc(item.title)}">${doneBySelect(`who-${item.key}`, "")}<button type="button" class="btn" data-record="${esc(machine.id)}:${esc(item.key)}">Record date</button>${item.status === "OVERDUE" || item.status === "DUE SOON" ? `<button type="button" class="btn-quiet" data-ask-skip-item="${esc(machine.id)}:${esc(item.key)}">🗑 Delete</button>` : ""}</div></td>
       </tr>`).join("")}</tbody>
     </table>
     <h3 class="screen-table">Defects and repairs already in the book</h3>
@@ -769,6 +807,16 @@ app.addEventListener("click", async (event) => {
     return;
   }
   if (target.dataset.deleteTask) { await deleteRoutine(target.dataset.deleteTask); return; }
+  if (target.dataset.askSkip) { openSkip(target.dataset.askSkip); return; }
+  if (target.dataset.askSkipItem) { openSkipItem(target.dataset.askSkipItem); return; }
+  if (target.dataset.skipYes !== undefined) { await confirmSkip(); return; }
+  if (target.dataset.deleteRoutine !== undefined) {
+    const pending = dialog;
+    dialog = null;
+    if (pending.taskId) await deleteRoutine(pending.taskId, true);
+    else await removeComplianceItem(pending);
+    return;
+  }
   if (target.id === "save-routine") { await saveRoutine(); return; }
   if (target.dataset.dropPhoto) { readDialog(); dialog.photos = (dialog.photos || []).filter((photo) => photo.id !== target.dataset.dropPhoto); render(); return; }
   if (target.dataset.dropPending) { pendingDefectPhotos = pendingDefectPhotos.filter((photo) => photo.id !== target.dataset.dropPending); render(); return; }
@@ -823,7 +871,7 @@ app.addEventListener("change", async (event) => {
 });
 
 function readDialog() {
-  if (!dialog || dialog.kind === "asset") return;
+  if (!dialog || dialog.kind === "asset" || dialog.kind === "routine" || dialog.kind === "remove" || dialog.kind === "skip") return;
   const value = (id) => document.getElementById(id)?.value ?? dialog[id];
   dialog.dateText = value("job-date");
   const by = value("job-by");
@@ -977,11 +1025,67 @@ async function saveRoutine() {
   flash("Routine saved.");
 }
 
-async function deleteRoutine(id) {
+function openSkip(taskId) {
+  const task = data.tasks.find((item) => item.id === taskId);
+  const row = rows().find((item) => item.id === taskId);
+  if (!task || !row) return;
+  dialog = { kind: "skip", taskId, name: task.name, status: row.status, statutory: task.statutory, machineId: null, itemKey: null };
+  render();
+}
+
+function openSkipItem(token) {
+  const split = token.indexOf(":");
+  const machineId = token.slice(0, split);
+  const itemKey = token.slice(split + 1);
+  const view = fleetViews(data.machines || [], data.checks || [], data.jobs, today()).map(applySkips).find((item) => item.machine.id === machineId);
+  const item = view?.items.find((row) => row.key === itemKey);
+  if (!item) return;
+  dialog = { kind: "skip", taskId: null, name: item.title, status: item.status, statutory: true, machineId, itemKey };
+  render();
+}
+
+async function confirmSkip() {
+  const pending = dialog;
+  const reason = document.getElementById("skip-reason")?.value.trim() || "";
+  const task = pending.taskId ? data.tasks.find((item) => item.id === pending.taskId) : null;
+  const latest = task ? (data.hours || []).filter((row) => row.assetId === task.assetId).sort((a, b) => b.date.localeCompare(a.date))[0] : null;
+  const skip = {
+    id: crypto.randomUUID(),
+    taskId: pending.taskId,
+    taskName: pending.name,
+    machineId: pending.machineId,
+    machineName: pending.machineId ? (data.machines || []).find((item) => item.id === pending.machineId)?.name || "" : "",
+    itemKey: pending.itemKey,
+    date: today(),
+    reason,
+    hours: latest ? Number(latest.hours) : null,
+    removed: false,
+  };
+  await db.putSkip(skip);
+  data.skips.push(skip);
+  dialog = null;
+  flash(`Skipped ${pending.name}. Next due is counted from today.`, async () => {
+    await db.deleteSkip(skip.id);
+    data.skips = data.skips.filter((item) => item.id !== skip.id);
+  });
+}
+
+async function removeComplianceItem(pending) {
+  if (!confirm(`“${pending.name}” is a legal requirement. Remove it from this machine’s list? The old records stay.`)) return;
+  const skip = { id: crypto.randomUUID(), taskId: null, taskName: pending.name, machineId: pending.machineId, machineName: (data.machines || []).find((item) => item.id === pending.machineId)?.name || "", itemKey: pending.itemKey, date: today(), reason: "", hours: null, removed: true };
+  await db.putSkip(skip);
+  data.skips.push(skip);
+  flash(`Removed ${pending.name}.`, async () => {
+    await db.deleteSkip(skip.id);
+    data.skips = data.skips.filter((item) => item.id !== skip.id);
+  });
+}
+
+async function deleteRoutine(id, alreadyChosen) {
   const task = data.tasks.find((item) => item.id === id);
   if (!task) return;
-  const warning = task.statutory ? `“${task.name}” is a legal requirement. Remove it from the planner? The old jobs stay in the book.` : `Delete the routine “${task.name}”?`;
-  if (!confirm(warning)) return;
+  if (task.statutory && !confirm(`“${task.name}” is a legal requirement. Remove it from the planner? The old jobs stay in the book.`)) return;
+  if (!task.statutory && !alreadyChosen && !confirm(`Delete the routine “${task.name}”?`)) return;
   await db.deleteTask(id);
   data.tasks = data.tasks.filter((item) => item.id !== id);
   for (const job of data.jobs) if (job.planTaskId === id) job.planTaskId = null;
@@ -1169,6 +1273,7 @@ async function importJson(file) {
   if (Array.isArray(parsed.staff)) await db.replaceStaff(parsed.staff);
   if (Array.isArray(parsed.hours)) await db.replaceHours(parsed.hours);
   if (Array.isArray(parsed.defects)) await db.replaceDefects(parsed.defects);
+  if (Array.isArray(parsed.skips)) await db.replaceSkips(parsed.skips);
   const loaded = await db.loadState();
   data = loaded;
   if (!data.machines?.length) {
@@ -1179,6 +1284,7 @@ async function importJson(file) {
   if (!data.staff) data.staff = [];
   if (!data.hours) data.hours = [];
   if (!data.defects) data.defects = [];
+  if (!data.skips) data.skips = [];
   if (!data.assets.some((asset) => asset.id === BREW_ROOM.id || asset.name.toLowerCase() === "brew room")) {
     await db.putAsset(BREW_ROOM);
     data.assets.push({ ...BREW_ROOM });
