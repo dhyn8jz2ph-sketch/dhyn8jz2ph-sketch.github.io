@@ -47,6 +47,10 @@ export function formatUk(iso, precision = "day") {
   return `${day}/${month}/${year}`;
 }
 
+export function addDays(iso, days) {
+  return new Date(Date.parse(String(iso).slice(0, 10) + "T00:00:00Z") + days * 86400000).toISOString().slice(0, 10);
+}
+
 export function addMonths(iso, months) {
   const [year, month, day] = iso.split("-").map(Number);
   const baseDay = day || 1;
@@ -109,17 +113,34 @@ const STATUS_LABEL = { OVERDUE: "⚠ OVERDUE", "DUE SOON": "◷ DUE SOON", OK: "
 
 export function statusPhrase(row) {
   const label = STATUS_LABEL[row.status];
+  if (row.hourLeft != null) {
+    if (row.hourLeft < 0) return `${label} (${-row.hourLeft} hours)`;
+    if (row.status === "DUE SOON") return `${label} (${row.hourLeft} hours left)`;
+    return label;
+  }
   if (row.nextDue && row.days != null && row.days < 0) return `${label} (${-row.days} days)`;
   if (row.nextDue && row.status === "DUE SOON" && row.days != null) return `${label} (in ${row.days} days)`;
   return label;
 }
 
-export function planRows(tasks, jobs, todayIso) {
+export function planRows(tasks, jobs, todayIso, hours = []) {
   const rows = tasks.map((task) => {
     const matched = jobs.filter((job) => jobCompletesTask(job, task)).sort((a, b) => b.date.localeCompare(a.date) || b.ref.localeCompare(a.ref));
     const last = matched[0];
-    if (!last) return { ...task, lastDone: null, lastPrecision: null, nextDue: null, days: null, status: "NO RECORD", matchedJobRef: null };
-    const nextDue = addMonths(last.date, task.intervalMonths);
+    const unit = task.intervalUnit || "months";
+    const value = Number(task.intervalValue || task.intervalMonths || 1);
+    if (unit === "hours") {
+      const latest = [...hours].filter((item) => item.assetId && item.assetId === task.assetId).sort((a, b) => b.date.localeCompare(a.date))[0];
+      const base = task.serviceHours == null || task.serviceHours === "" ? null : Number(task.serviceHours);
+      if (!latest || base == null) {
+        return { ...task, lastDone: last?.date || null, lastPrecision: last?.precision || null, nextDue: null, days: null, status: "NO RECORD", matchedJobRef: last?.ref || null, hourLeft: null };
+      }
+      const left = base + value - Number(latest.hours);
+      const status = left < 0 ? "OVERDUE" : left <= 50 ? "DUE SOON" : "OK";
+      return { ...task, lastDone: last?.date || null, lastPrecision: last?.precision || null, nextDue: null, days: null, status, matchedJobRef: last?.ref || null, hourLeft: left };
+    }
+    if (!last) return { ...task, lastDone: null, lastPrecision: null, nextDue: null, days: null, status: "NO RECORD", matchedJobRef: null, hourLeft: null };
+    const nextDue = unit === "days" ? addDays(last.date, value) : unit === "weeks" ? addDays(last.date, value * 7) : addMonths(last.date, value);
     const days = daysBetween(todayIso, nextDue);
     const status = days < 0 ? "OVERDUE" : days <= DUE_SOON_DAYS ? "DUE SOON" : "OK";
     return { ...task, lastDone: last.date, lastPrecision: last.precision, nextDue, days, status, matchedJobRef: last.ref };
@@ -222,6 +243,8 @@ export function filterJobs(jobs, query) {
     if (query.year !== "All" && !job.date.startsWith(query.year)) return false;
     if (query.equipment !== "All" && job.equipmentText !== query.equipment) return false;
     if (query.staff && query.staff !== "All" && job.doneBy.trim().toLowerCase() !== query.staff.trim().toLowerCase()) return false;
+    if (query.from && job.date < query.from) return false;
+    if (query.to && job.date > query.to) return false;
     if (query.onlyCheck && !job.needsCheck) return false;
     return true;
   }).sort((a, b) => b.date.localeCompare(a.date) || b.ref.localeCompare(a.ref));

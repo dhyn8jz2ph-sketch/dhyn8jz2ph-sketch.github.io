@@ -15,6 +15,8 @@ export function backupFile(state) {
     machines: state.machines || [],
     checks: state.checks || [],
     staff: state.staff || [],
+    hours: state.hours || [],
+    defects: state.defects || [],
   };
 }
 
@@ -28,6 +30,8 @@ export function readBackup(data) {
     machines: Array.isArray(data.machines) ? data.machines : undefined,
     checks: Array.isArray(data.checks) ? data.checks : undefined,
     staff: Array.isArray(data.staff) ? data.staff : undefined,
+    hours: Array.isArray(data.hours) ? data.hours : undefined,
+    defects: Array.isArray(data.defects) ? data.defects : undefined,
   };
 }
 
@@ -90,6 +94,12 @@ export function downloadExcel(state) {
   }
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(staffRows), "Staff");
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(checks), "Check these");
+  const hourRows = [["Date", "Machine", "Hours", "Note"]];
+  for (const row of [...(state.hours || [])].sort((a, b) => b.date.localeCompare(a.date))) hourRows.push([formatUk(row.date), row.equipmentText || "", row.hours, row.note || ""]);
+  const defectRows = [["Date", "Machine", "What happened", "Status", "Out of service", "Detail"]];
+  for (const row of [...(state.defects || [])].sort((a, b) => b.date.localeCompare(a.date))) defectRows.push([formatUk(row.date), row.equipmentText || "", row.title, row.status === "closed" ? "✓ CLOSED" : "⚠ OPEN", row.putsOutOfService ? "Yes" : "", row.detail || ""]);
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(hourRows), "Hour readings");
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(defectRows), "Defects");
   const stamp = state.today.replaceAll("-", "");
   XLSX.writeFile(book, `County-Plastics-maintenance-${stamp}.xlsx`);
 }
@@ -200,7 +210,7 @@ export function applyExcel(state, imported) {
       jobByRef.set(job.ref, job);
     }
   }
-  return { assets, jobs, tasks, machines: state.machines, checks: state.checks, staff: state.staff };
+  return { assets, jobs, tasks, machines: state.machines, checks: state.checks, staff: state.staff, hours: state.hours, defects: state.defects };
 }
 
 function nextRefLocal(jobs) {
